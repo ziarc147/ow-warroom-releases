@@ -2,15 +2,17 @@
 
   python tools/dps_rankings.py [출력 폴더=dist/dps] [--page 저장해 둔 HTML] [--force]
 
-자료: ForeverDB 딜량 순위 https://foreverdb.net/dps-rankings (API·내보내기 없음 → 서버가 그린 HTML 을 읽음,
-DECISIONS 2026-11-25). 앱은 ForeverDB 에 직접 접속하지 않고, 여기서 만든 dps.json 만 공개 저장소 릴리스에서 받는다.
+자료: ForeverDB 딜량 순위 https://foreverdb.net/rankings (API·내보내기 없음 → 서버가 그린 HTML 을 읽음,
+DECISIONS 2026-11-25. 2026-12 초 주소가 /dps-rankings → /rankings 로, 평균 순위 표가 종합 점수 표로 바뀜). 앱은 ForeverDB 에 직접 접속하지 않고, 여기서 만든 dps.json 만 공개 저장소 릴리스에서 받는다.
 표준 라이브러리만 씀.
 
 읽는 것 (하나라도 모양이 다르면 ParseError → 아무것도 쓰지 않고 실패로 끝냄. 예전 파일은 그대로):
-  1) 「What the other sims and creators say」 표: #, 전문화(/sim/<직업>/<전문화> 링크), 평균 순위, 자체 시뮬 순위
-  2) Sources 목록: 이름(링크), (날짜): 전투 조건
-  3) 「Our simulator」 표: #, 전문화, DPS, 중간 50% 범위(Middle half of runs)
-  + 클라이언트 빌드 번호(머리말), 자체 시뮬 조건(FAQ 문장: 보스 레벨·전투 시간·레이드 버프·장비)
+  1) 「Master DPS ranking」 표: #, 전문화(/sim/<직업>/<전문화> 링크), 등급, 점수(0~100), 의견 일치, 순위 폭, 반영 출처 수, 자체 시뮬 순위
+  2) Sources 목록: 이름(링크), (날짜): 전투 조건 [Before the <날짜> changes: not counted for <직업들>]
+  3) 「Our simulator」 표: #, 전문화, DPS, 모두 강화(Fully buffed), 중간 50% 범위(Middle half of runs)
+  + 클라이언트 빌드 번호(머리말), 자체 시뮬 조건(「Ours: …」 문장: 장비·레이드 버프·전투 시간·보스 레벨)
+
+예전 앱(평균 순위 칸)이 깨지지 않게 avg 에는 종합 순위(#)를 넣는다. 새 칸: score·tier·agree·places·counted·full.
 
 출력 (<출력>/):
   dps-hist.json   날짜별 스냅샷 (다음 실행이 이어 씀, 앱은 안 받음) {"v":1, "days": {"YYYY-MM-DD": 스냅샷}} 최근 120일
@@ -30,7 +32,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-URL = "https://foreverdb.net/dps-rankings"
+URL = "https://foreverdb.net/rankings"
 UA = "OWWarroom/1.0 (+https://github.com/ziarc147/ow-warroom-releases)"
 KST = dt.timezone(dt.timedelta(hours=9))
 KEEP_DAYS = 120
@@ -141,52 +143,70 @@ def _ranks(vals: list[int]):
             raise ParseError(f"순위 번호가 이상함: {vals}")
 
 
-GEAR_KO = {"pre-raid": "레이드 전 장비", "bis": "BiS 장비", "best in slot": "BiS 장비", "raid": "레이드 장비"}
+GEAR_KO = {"bare": "레이드 전 장비 (마법부여·소모품 없이)", "pre-raid": "레이드 전 장비", "bis": "BiS 장비", "best in slot": "BiS 장비", "raid": "레이드 장비"}
 
 
 def parse(page: str) -> dict:
     d = _Doc()
     d.feed(page)
     B = d.blocks
-    text = " ".join(b[1] for b in B if b[0] in ("p", "h"))
+    text = " ".join([b[1] for b in B if b[0] in ("p", "h")] + [c[0] for b in B if b[0] == "ul" for c in b[1]])
 
     m = re.search(r"client build (\d+(?:\.\d+){3})", text)
     if not m:
         raise ParseError("클라이언트 빌드 번호를 못 찾음")
     build = m.group(1)
 
-    # 1) 평균 순위
-    rows = _header(_after(B, "What the other sims and creators say", "table"), ["#", "Spec", "Average place", "Our simulator"])
+    # 1) 종합 순위
+    rows = _header(_after(B, "Master DPS ranking", "table"),
+                   ["#", "Spec", "Tier", "Score", "Agreement", "Places (best to worst)", "Counted", "Our simulator place"])
     avg = []
     for r in rows:
-        if len(r) != 4:
-            raise ParseError(f"평균 순위 표 칸 수가 다름: {r}")
-        avg.append({"k": _key(r[1][1]), "en": r[1][0], "ar": int(_num(r[0][0])), "avg": _num(r[2][0]), "sr": int(_num(r[3][0]))})
+        if len(r) != 8:
+            raise ParseError(f"종합 순위 표 칸 수가 다름: {r}")
+        m = re.fullmatch(r"(\d+)\s+to\s+(\d+)", r[5][0])
+        if not m:
+            raise ParseError(f"순위 폭 모양이 다름: {r[5][0]!r}")
+        if r[2][0] not in ("S", "A", "B", "C"):
+            raise ParseError(f"등급이 다름: {r[2][0]!r}")
+        ar = int(_num(r[0][0]))
+        avg.append({"k": _key(r[1][1]), "en": r[1][0], "ar": ar, "avg": ar, "sr": int(_num(r[7][0])),
+                    "tier": r[2][0], "score": _num(r[3][0]), "agree": r[4][0].lower(),
+                    "places": [int(m.group(1)), int(m.group(2))], "counted": int(_num(r[6][0]))})
 
     # 2) 출처
     sources = []
     for t, href in _after(B, "Sources", "ul"):
-        m = re.fullmatch(r"(.+?) \((\d{4}-\d{2}-\d{2})\):\s*(.+)", " ".join(t.split()), re.S)
+        t = " ".join(t.split())
+        stale = None
+        m = re.search(r"\s*Before the (\d{4}-\d{2}-\d{2}) changes: not counted for (.+)$", t)
+        if m:
+            stale = {"since": m.group(1), "classes": [c.strip() for c in m.group(2).split(",")]}
+            t = t[:m.start()]
+        m = re.fullmatch(r"(.+?) \((\d{4}-\d{2}-\d{2})\):\s*(.+)", t, re.S)
         if not m:
             raise ParseError(f"출처 줄 모양이 다름: {t!r}")
-        sources.append({"n": m.group(1), "date": m.group(2), "cond": m.group(3), "url": href})
+        s = {"n": m.group(1), "date": m.group(2), "cond": m.group(3), "url": href}
+        if stale:
+            s["stale"] = stale
+        sources.append(s)
     if not sources:
         raise ParseError("출처가 없음")
 
     # 3) 자체 시뮬
-    rows = _header(_after(B, "Our simulator", "table"), ["#", "Spec", "DPS", "Middle half of runs"])
+    rows = _header(_after(B, "Our simulator", "table"), ["#", "Spec", "DPS", "Fully buffed", "Middle half of runs"])
     sim = []
     for r in rows:
-        if len(r) != 4:
+        if len(r) != 5:
             raise ParseError(f"시뮬 표 칸 수가 다름: {r}")
-        m = re.fullmatch(r"([\d.,]+)\s*[–-]\s*([\d.,]+)", r[3][0])
+        m = re.fullmatch(r"([\d.,]+)\s*[–-]\s*([\d.,]+)", r[4][0])
         if not m:
-            raise ParseError(f"중간 50% 범위 모양이 다름: {r[3][0]!r}")
+            raise ParseError(f"중간 50% 범위 모양이 다름: {r[4][0]!r}")
         lo, hi = _num(m.group(1)), _num(m.group(2))
         dps = _num(r[2][0])
         if not lo <= dps <= hi:
             raise ParseError(f"DPS 가 범위 밖: {dps} {lo}–{hi}")
-        sim.append({"k": _key(r[1][1]), "sr": int(_num(r[0][0])), "dps": dps, "lo": lo, "hi": hi})
+        sim.append({"k": _key(r[1][1]), "sr": int(_num(r[0][0])), "dps": dps, "lo": lo, "hi": hi, "full": _num(r[3][0])})
 
     if len(avg) != SPECS or len(sim) != SPECS:
         raise ParseError(f"전문화 수가 다름: 평균 {len(avg)}, 시뮬 {len(sim)} (기대 {SPECS})")
@@ -199,17 +219,17 @@ def parse(page: str) -> dict:
         if a["sr"] != sr[a["k"]]:
             raise ParseError(f"{a['k']} 시뮬 순위가 두 표에서 다름 ({a['sr']} / {sr[a['k']]})")
 
-    # 시뮬 조건 (FAQ 문장)
+    # 시뮬 조건 (「Ours: … bare gear plus raid buffs, 3-minute fight, level 63 boss.」)
     faq = " ".join(text.split())
-    m = re.search(r"level (\d+) boss for (\d+) minutes? with ([^.]*?), in ([a-z -]+?) gear", faq, re.I)
+    m = re.search(r"([a-z -]+?) gear plus ([^,.]*?), (\d+)-minute fight, level (\d+) boss", faq, re.I)
     if not m:
         raise ParseError("자체 시뮬 조건 문장을 못 찾음")
-    gear = m.group(4).strip().lower()
-    cond = {"boss": int(m.group(1)), "min": int(m.group(2)), "buffs": "raid buff" in m.group(3).lower(),
-            "gear": GEAR_KO.get(gear, gear + " gear"), "en": m.group(0)}
+    gear = m.group(1).strip().lower().split(",")[-1].strip()
+    cond = {"boss": int(m.group(4)), "min": int(m.group(3)), "buffs": "raid buff" in m.group(2).lower(),
+            "gear": GEAR_KO.get(gear, gear + " gear"), "en": m.group(0).strip()}
 
     by = {s["k"]: s for s in sim}
-    specs = [{**a, "dps": by[a["k"]]["dps"], "lo": by[a["k"]]["lo"], "hi": by[a["k"]]["hi"]} for a in avg]
+    specs = [{**a, **{f: by[a["k"]][f] for f in ("dps", "lo", "hi", "full")}} for a in avg]
     return {"build": build, "cond": cond, "sources": sources, "specs": specs}
 
 
