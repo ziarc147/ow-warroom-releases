@@ -19,6 +19,8 @@ DECISIONS 2026-11-25. 2026-12 초 주소가 /dps-rankings → /rankings 로, 평
   dps.json        앱이 받는 것: 오늘 스냅샷 + 전문화마다 어제·지난주 대비 순위 변동
 
 요청: 하루 1회. 오늘(한국 날짜) 스냅샷이 이미 있으면 받지 않고 끝냄 (--force 로 다시).
+접속 실패(5xx·시간 초과 등)는 두 번 더 해 보고, 그래도 안 되면 마지막 자료가 STALE_OK 일 안이면 경고만 남기고
+정상 종료 (다음 날 다시 — 실패 메일 안 감). 더 오래됐거나 페이지 모양이 바뀌었으면 실패로 끝냄.
 User-Agent 에 앱 이름과 배포 저장소 주소.
 """
 from __future__ import annotations
@@ -28,6 +30,8 @@ import html
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
@@ -36,6 +40,8 @@ URL = "https://foreverdb.net/rankings"
 UA = "OWWarroom/1.0 (+https://github.com/ziarc147/ow-warroom-releases)"
 KST = dt.timezone(dt.timedelta(hours=9))
 KEEP_DAYS = 120
+RETRY_WAIT = (30, 90)            # 접속 실패 때 다시 해 보기 전 기다리는 초
+STALE_OK = 3                     # 접속 실패를 이만큼(일)까지는 실패로 치지 않음 (앱은 3일 넘으면 「새 자료가 없어요」)
 SPECS = 20                       # 지금 딜러 전문화 수 — 바뀌면 파싱 실패로 보고 사람이 확인
 
 
@@ -270,14 +276,34 @@ def build_app(today: str, days: dict, made: str) -> dict:
             "specs": [{**s, "ch": ch["by"][s["k"]]} for s in snap["specs"]]}
 
 
-def fetch(url: str = URL) -> str:
+class FetchError(Exception):
+    pass
+
+
+def _transient(e: Exception) -> bool:
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500 or e.code == 429
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def fetch(url: str = URL, sleep=time.sleep) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.read().decode("utf-8")
+    for i in range(len(RETRY_WAIT) + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read().decode("utf-8")
+        except Exception as e:  # noqa: BLE001
+            if not _transient(e):
+                raise
+            if i == len(RETRY_WAIT):
+                raise FetchError(f"ForeverDB 접속 실패 ({len(RETRY_WAIT) + 1}번): {e}") from e
+            print(f"접속 실패 ({e}), {RETRY_WAIT[i]}초 뒤 다시")
+            sleep(RETRY_WAIT[i])
+    raise AssertionError
 
 
 def run(out: Path, page: str | None = None, force: bool = False, now: dt.datetime | None = None) -> str:
-    """'skip' (오늘 것 있음) / 'ok'. 실패면 예외 — 이때 파일은 하나도 바뀌지 않는다."""
+    """'skip' (오늘 것 있음) / 'later' (잠깐 접속 실패, 마지막 자료 유지) / 'ok'. 실패면 예외 — 이때 파일은 하나도 바뀌지 않는다."""
     now = now or dt.datetime.now(KST)
     today = now.date().isoformat()
     out.mkdir(parents=True, exist_ok=True)
@@ -287,7 +313,16 @@ def run(out: Path, page: str | None = None, force: bool = False, now: dt.datetim
     if today in days and not force and page is None:
         print(f"오늘({today}) 자료가 이미 있어 받지 않음")
         return "skip"
-    snap = parse(page if page is not None else fetch())
+    if page is None:
+        try:
+            page = fetch()
+        except FetchError as e:
+            last = max(days) if days else None
+            if last and (now.date() - dt.date.fromisoformat(last)).days <= STALE_OK:
+                print(f"::warning::{e}. 마지막 자료 {last} 그대로 두고 다음에 다시")
+                return "later"
+            raise
+    snap = parse(page)
     snap["at"] = now.isoformat(timespec="minutes")
     days[today] = snap
     cut = (now.date() - dt.timedelta(days=KEEP_DAYS)).isoformat()
@@ -316,6 +351,9 @@ def main(argv: list[str]) -> int:
     except ParseError as e:
         print(f"::error::ForeverDB 페이지 모양이 바뀌어 읽지 못했습니다: {e}", file=sys.stderr)
         return 2
+    except FetchError as e:
+        print(f"::error::{e} (마지막 자료가 {STALE_OK}일 넘게 지남)", file=sys.stderr)
+        return 3
     return 0
 
 
