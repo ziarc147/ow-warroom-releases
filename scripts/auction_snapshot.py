@@ -1,4 +1,4 @@
-"""포에버 경매장 시세 정리 (GitHub 자동 작업이 1시간마다 실행 — 개발자 PC에서도 시험 가능).
+"""포에버 경매장 시세 정리 (GitHub 자동 작업이 3시간마다 실행 — 개발자 PC에서도 시험 가능).
 
   python tools/auction_snapshot.py [출력 폴더=dist/auction] [지역=kr]
 
