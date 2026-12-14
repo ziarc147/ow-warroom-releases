@@ -1,11 +1,11 @@
-# 포에버 경매장 시세: 1시간마다 블리자드 API 에서 받아 정리한 파일을 「auction-data」 릴리스에 올린다.
+# 포에버 경매장 시세: 3시간마다 블리자드 API 에서 받아 정리한 파일을 「auction-data」 릴리스에 올린다.
 # 앱(전투정보실)은 그 파일만 받아 보여 준다 — 앱에는 블리자드 열쇠가 없다.
 # 필요한 Secrets: BNET_CLIENT_ID, BNET_CLIENT_SECRET (저장소 Settings › Secrets and variables › Actions)
 name: auction-data
 
 on:
   schedule:
-    - cron: "17 * * * *"        # 매시 17분 (블리자드 자료 갱신 뒤)
+    - cron: "17 */3 * * *"      # 3시간마다 17분 (블리자드 자료 갱신 뒤. 2026-12-14 매시간 → 3시간)
   workflow_dispatch:
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
         if: steps.keys.outputs.ok == '1'
         run: |
           gh release view auction-data >/dev/null 2>&1 || gh release create auction-data --prerelease --latest=false \
-            --title "경매장 시세 자료 (자동)" --notes "전투정보실 앱이 받아 쓰는 포에버 경매장 시세. 1시간마다 자동으로 바뀝니다. 자료: Blizzard Battle.net API."
+            --title "경매장 시세 자료 (자동)" --notes "전투정보실 앱이 받아 쓰는 포에버 경매장 시세. 3시간마다 자동으로 바뀝니다. 자료: Blizzard Battle.net API."
           mkdir -p out/kr
           gh release download auction-data -p "kr-items.json" -O out/kr/items.json 2>/dev/null || echo "캐시 없음 (처음)"
           gh release download auction-data -p "kr-suffix.json" -O out/kr/suffix.json 2>/dev/null || echo "무작위 효과 캐시 없음 (처음)"
@@ -68,7 +68,8 @@ jobs:
       - name: 살려 두기 (공개 저장소는 60일 동안 변화가 없으면 예약 실행이 멈춤)
         if: github.event_name == 'schedule'
         run: |
-          if [ "$(date -u +%d%H)" = "0100" ]; then
+          # 마지막 커밋이 30일 넘었으면 한 번 (예전: 매달 1일 0시에만 — 실행이 늦어지면 놓침)
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $(( 30 * 86400 )) ]; then
             date -u > .github/keepalive
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
